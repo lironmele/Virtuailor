@@ -5,7 +5,7 @@ Virtuailor is an IDAPython tool that reconstructs vtables for C++ code written f
 The tool constructed from 2 parts, static and dynamic.
 
 The first is the static part, contains the following capabilities:
-* Detects indirect calls.
+* Detects indirect calls, including virtual tail calls (`jmp [rax+10h]`) and x64 Control Flow Guard calls (`call cs:__guard_dispatch_icall_fptr`).
 * Hooks the instruction that reads the vtable using conditional breakpoints (the hook code): the call itself for `call [rax+18h]`, or the load of the function's address for `call rdx`.
 
 The second is the dynamic part, contains the following capabilities:

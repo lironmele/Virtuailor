@@ -1,5 +1,6 @@
 from __future__ import print_function
 import os
+import re
 
 import ida_ida
 import ida_idp
@@ -8,7 +9,12 @@ import ida_ua
 import idc
 
 CONDITION_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "BPCond.py")
-STACK_REGISTERS = ("rsp", "esp", "rbp", "ebp", "SP", "X29")
+# X16 holds an import table's address in PLT stubs, never a vtable
+IGNORED_REGISTERS = ("rsp", "esp", "rbp", "ebp", "SP", "X29", "X16")
+# x64 CFG (and XFG) calls the function in rax through one of these, user mode and kernel names
+GUARD_DISPATCH = re.compile(r"guard_(xfg_)?dispatch_icall")
+GUARD_CHECK = re.compile(r"guard_(xfg_)?check_icall")
+RAX = 0
 
 
 def get_processor_architecture():
@@ -60,10 +66,17 @@ def is_call(insn):
     return bool(insn.get_canon_feature() & ida_idp.CF_CALL)
 
 
-def is_guard_call(insn):
+def is_guard_check(insn):
     """CFG checks (and incremental linking stubs) that come before the virtual call"""
     target = idc.print_operand(insn.ea, 0)
-    return "guard_check_icall" in target or "nullsub" in target
+    return GUARD_CHECK.search(target) is not None or "nullsub" in target
+
+
+def is_guard_dispatch(insn):
+    """call/jmp cs:__guard_dispatch_icall_fptr, which goes to the function in rax"""
+    return ida_ida.inf_is_64bit() and get_processor_architecture() == "Intel" \
+        and insn.get_canon_mnem().startswith(("call", "jmp")) \
+        and GUARD_DISPATCH.search(idc.print_operand(insn.ea, 0)) is not None
 
 
 def changes_register(insn, reg):
@@ -82,14 +95,15 @@ def previous_instructions(ea):
             yield insn
 
 
-def find_function_load(call):
+def find_function_load(call, reg):
     """
     Finds the instruction that loads the function's address from the vtable, for "call reg"
+    :param call: the call (or tail call) instruction
+    :param reg: the register that holds the function's address when it runs
     :return: the load instruction, None if it wasn't found
     """
-    reg = call.ops[0].reg
     for insn in previous_instructions(call.ea):
-        if is_call(insn) and not is_guard_call(insn):
+        if is_call(insn) and not is_guard_check(insn):
             print("Virtuailor - Warning! At address 0x%08x: The vtable assignment might be in another function "
                   "(Maybe %s), could not place BP." % (call.ea, idc.print_operand(insn.ea, 0)))
             return None
@@ -138,17 +152,22 @@ def get_bp_condition(call_addr, register_vtable, adjust, offset, operand):
 
 def write_vtable2file(call_addr):
     """
-    :param call_addr: The address of a call instruction
+    :param call_addr: The address of an instruction
     :return: The break point condition and the break point address, ("", BADADDR) if it isn't a virtual call
     """
     not_virtual = "", idc.BADADDR
     call = decode(call_addr)
-    if not call or not is_call(call):
+    if not call:
+        return not_virtual
+    dispatch = is_guard_dispatch(call)
+    # Virtual tail calls are indirect jumps, but so are switches
+    if not dispatch and not is_call(call) and not (
+            ida_idp.is_indirect_jump_insn(call) and ida_nalt.get_switch_info(call.ea) is None):
         return not_virtual
 
-    if call.ops[0].type == ida_ua.o_reg:
+    if dispatch or call.ops[0].type == ida_ua.o_reg:
         # The function's address was loaded earlier: break on the load, where the vtable is known
-        bp_insn, operand = find_function_load(call), 1
+        bp_insn, operand = find_function_load(call, RAX if dispatch else call.ops[0].reg), 1
         if not bp_insn:
             return not_virtual
     else:
@@ -159,7 +178,7 @@ def write_vtable2file(call_addr):
         return not_virtual
     reg, displacement = memory
     register_vtable = ida_idp.get_reg_name(reg, pointer_size())
-    if register_vtable in STACK_REGISTERS:
+    if register_vtable in IGNORED_REGISTERS:
         return not_virtual
     adjust = get_adjustment(bp_insn, reg)
     offset = displacement + adjust

@@ -111,7 +111,8 @@ def virtuailor_hook(call_offset, register_vtable, adjust, offset, operand):
     if tif:
         add_member_comment(tif, hex(offset_in_segment(call_addr)))
         idc.op_stroff(ip, operand, tif.get_tid(), adjust)
-    ida_xref.add_cref(call_addr, func, ida_xref.fl_CN | ida_xref.XREF_USER)
+    is_tail_call = not idc.print_insn_mnem(call_addr).upper().startswith(("CALL", "BLR"))
+    ida_xref.add_cref(call_addr, func, (ida_xref.fl_JN if is_tail_call else ida_xref.fl_CN) | ida_xref.XREF_USER)
 
 
 try:
