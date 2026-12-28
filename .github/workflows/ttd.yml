@@ -1,0 +1,61 @@
+# Builds VirtuailorTrace.exe and checks it on real recordings. The ready to use folder is in the "Virtuailor" artifact.
+name: TTD
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: cmd
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the tool
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          call ttd\build.cmd
+      - name: Get TTD
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest https://aka.ms/ttd/download -OutFile ttd.appinstaller
+          $uri = ([xml](Get-Content ttd.appinstaller)).AppInstaller.MainBundle.Uri
+          Invoke-WebRequest $uri -OutFile bundle.zip
+          Expand-Archive bundle.zip bundle
+          Rename-Item bundle\TTD-x64.msix TTD-x64.zip
+          Expand-Archive bundle\TTD-x64.zip ttd-bin
+          Copy-Item ttd-bin\TTDReplay.dll, ttd-bin\TTDReplayCPU.dll ttd
+      - name: Record and test
+        run: |
+          mkdir out
+          for %%A in (64 32) do (
+            call :test %%A plain "" || exit /b 1
+            call :test %%A cfg "/guard:cf" || exit /b 1
+          )
+          exit /b 0
+          :test
+          setlocal
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars%1.bat" >nul
+          set NAME=target%1_%2
+          cl /nologo /O2 /GR- /MT %~3 ttd\test\target.cpp /Fe:out\%NAME%.exe /Fo:out\%NAME%.obj /link %~3 /MAP:out\%NAME%.map /OPT:NOICF || exit /b 1
+          ttd-bin\TTD.exe -accepteula -noUI -out %CD%\out\%NAME%.run out\%NAME%.exe || exit /b 1
+          python ttd\test\test_tool.py out\%NAME%.exe out\%NAME%.run out\%NAME%.map || exit /b 1
+          exit /b 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recordings
+          path: out
+      - name: Collect the ready to use folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory package\ttd | Out-Null
+          Copy-Item *.py, README.md, LICENSE package
+          Copy-Item ttd\VirtuailorTrace.exe package\ttd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Virtuailor
+          path: package
