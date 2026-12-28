@@ -52,7 +52,7 @@ def run(recording, module, timestamp, image_size, registers, on_progress=lambda 
     if sys.platform != "win32":
         raise ReplayError("Recordings can only be read on Windows")
     if not os.path.isfile(TOOL):
-        raise ReplayError("%s is missing. See \"Using a TTD recording\" in the README" % TOOL)
+        raise ReplayError("%s is missing. See \"With a TTD recording\" in the README" % TOOL)
     dll_folder = find_replay_dlls()
     with tempfile.TemporaryDirectory(prefix="virtuailor") as folder:
         if dll_folder != TOOL_DIR:

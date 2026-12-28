@@ -25,7 +25,7 @@ This is a fork of [0xgalz/Virtuailor](https://github.com/0xgalz/Virtuailor) by G
 1. Optional, but recommended: take a database snapshot (Ctrl+Shift+T).
 2. Choose File -> Script file... and open `Main.py`.
 3. Choose the address range. To target the whole binary, leave both addresses as they are.
-4. Choose "Add breakpoints", press OK, and start the program with IDA's debugger and use the features you want to understand. Only calls that actually run are resolved.
+4. Choose "Add breakpoints" and press OK. Then start the program with IDA's debugger and use the features you want to understand. Only calls that actually run are resolved.
 
 The breakpoints don't stop the program. They are saved in the database and work without Virtuailor installed. To remove them, delete them from IDA's breakpoint list.
 
