@@ -121,7 +121,7 @@ def find_function_load(call, reg):
     for insn in previous_instructions(call.ea):
         if is_call(insn) and not is_guard_check(insn):
             print("Virtuailor - Warning! At address 0x%08x: The vtable assignment might be in another function "
-                  "(Maybe %s), could not place BP." % (call.ea, idc.print_operand(insn.ea, 0)))
+                  "(Maybe %s), skipping this call." % (call.ea, idc.print_operand(insn.ea, 0)))
             return None
         if changes_register(insn, reg):
             mnem = insn.get_canon_mnem().lower()

@@ -1,6 +1,8 @@
 # Virtuailor
 
-An IDAPython tool that reconstructs C++ vtables from what the program really does. It finds the virtual calls in the binary, sees which vtable each of them used, and adds what it learned to the database. It can learn from a live debugging session, with a conditional breakpoint on each call, or from a [Time Travel Debugging](https://aka.ms/ttd) (TTD) recording.
+An IDAPython tool that reconstructs C++ vtables from what the program really does. It finds the virtual calls in the binary, sees which vtable each of them used, and adds what it learned to the database. It learns from a [Time Travel Debugging](https://aka.ms/ttd) (TTD) recording of the program, or from a live debugging session.
+
+With a recording, you record the program once, wherever it runs, and import the file with a button in IDA. IDA never has to run or debug the program.
 
 This is a fork of [0xgalz/Virtuailor](https://github.com/0xgalz/Virtuailor) by Gal Zaban, ported to IDA 9.5. For IDA 7.x, use the original.
 
@@ -15,36 +17,28 @@ This is a fork of [0xgalz/Virtuailor](https://github.com/0xgalz/Virtuailor) by G
 ## Requirements
 
 * IDA 9.5 with Python 3
-* A debugger that can run the target, local or remote, or a TTD recording of it
 * An Intel x86, Intel x64 or AArch64 binary
+* For recordings: IDA for Windows, a Windows binary, and [WinDbg](https://aka.ms/windbg/download) on the same computer as IDA
+* For live debugging: a debugger that can run the target, local or remote
+
+## Installation
+
+1. Download the "Virtuailor" artifact of the latest [TTD workflow run](../../actions/workflows/ttd.yml), which includes everything, and extract it. You have to be signed in to GitHub.
+2. Put its `Virtuailor` folder in IDA's user plugins folder, `%APPDATA%\Hex-Rays\IDA Pro\plugins`, and restart IDA. On Linux and macOS it's `~/.idapro/plugins`.
+
+### What is VirtuailorTrace.exe?
+
+A helper that Virtuailor runs by itself to read recordings. Virtuailor is the Python code that runs inside IDA, and you never have to start the helper. It's a separate program because Microsoft's replay engine, `TTDReplay.dll`, only has a C++ interface.
+
+It isn't in the repository, only in the download. If you cloned the repository, build it with `ttd/build.cmd`, or copy it from the download to the `ttd` folder. Live debugging works without it.
+
+The replay engine comes from the installed WinDbg. On a computer without WinDbg, copy `TTDReplay.dll` and `TTDReplayCPU.dll` (x64) to the `ttd` folder.
 
 ## Usage
 
-### With a debugger
-
-1. Optional, but recommended: take a database snapshot (Ctrl+Shift+T).
-2. Choose File -> Script file... and open `Main.py`.
-3. Choose the address range. To target the whole binary, leave both addresses as they are.
-4. Choose "Add breakpoints" and press OK. Then start the program with IDA's debugger and use the features you want to understand. Only calls that actually run are resolved.
-
-The breakpoints don't stop the program. They are saved in the database and work without Virtuailor installed. To remove them, delete them from IDA's breakpoint list.
-
-For AArch64, you can debug through a remote GDB server.
-
-This recording is from the original version, so its dialog looks a little different:
-
-![How to use](Images/howto.gif)
+Optional, but recommended: take a database snapshot first (Ctrl+Shift+T).
 
 ### With a TTD recording
-
-Use this when you can't, or don't want to, debug the program from IDA, for example when it's a service in a VM. It works in IDA for Windows, on Windows x86, x64 and Arm64 binaries.
-
-Once, on the computer with IDA:
-
-* Get `VirtuailorTrace.exe`, the tool that reads recordings, and put it in the `ttd` folder. It's in the "Virtuailor" artifact of the latest [TTD workflow run](../../actions/workflows/ttd.yml), or you can build it with `ttd/build.cmd`.
-* Install [WinDbg](https://aka.ms/windbg/download), which has Microsoft's replay engine. Without WinDbg, copy `TTDReplay.dll` and `TTDReplayCPU.dll` (x64) to the `ttd` folder.
-
-Then:
 
 1. On the computer that runs the program, [install TTD](https://learn.microsoft.com/windows-hardware/drivers/debuggercmds/time-travel-debugging-ttd-exe-command-line-util) and record the process as an administrator. `-module` makes the recording smaller and faster:
 
@@ -54,13 +48,33 @@ Then:
 
 2. Use the features you want to understand, and stop the recording with `ttd.exe -stop <PID>`. TTD can't detach from the process, so restart it when you're done.
 3. Copy the `.run` file to the computer with IDA.
-4. Run `Main.py`, choose "Learn from a Time Travel Debugging recording", and choose the file.
+4. Open the binary's database, press ![the Virtuailor button](Images/import.png) in the toolbar, and choose the file. The same command is in File -> Load file.
 
-The database has to be of the same build as the binary in the recording. You can import several recordings into the same database, and each one adds to what's already there. TTD can't record drivers or protected processes (PPL).
+Only calls that ran in the recording are resolved. The database has to be of the same build as the binary in the recording. You can import several recordings into the same database, and each one adds to what's already there. TTD can't record drivers or protected processes (PPL).
+
+To use only part of the binary, choose Edit -> Plugins -> Virtuailor instead, which asks for an address range too.
+
+### With a live debugging session
+
+1. Choose Edit -> Plugins -> Virtuailor.
+2. Choose the address range. To target the whole binary, leave both addresses as they are.
+3. Choose "Add breakpoints" and press OK. Then start the program with IDA's debugger and use the features you want to understand. Only calls that actually run are resolved.
+
+Virtuailor places a conditional breakpoint on each virtual call. The breakpoints don't stop the program. They are saved in the database and work without Virtuailor installed. To remove them, delete them from IDA's breakpoint list.
+
+For AArch64, you can debug through a remote GDB server.
+
+This recording is from the original version, which was a script and had a different dialog:
+
+![How to use](Images/howto.gif)
+
+### Without installing it
+
+Choose File -> Script file... and open `Main.py`. It shows the same dialog as Edit -> Plugins -> Virtuailor.
 
 ## Which calls it finds
 
-| Code | Where the breakpoint goes |
+| Code | Where the vtable is read, and where the breakpoint goes |
 | --- | --- |
 | `call [rax+18h]` | The call |
 | `call rdx`, `BLR X8` | The instruction that loads the function's address from the vtable |
@@ -103,7 +117,7 @@ Every function that was called virtually has an xref from each of those calls:
 
 * With a recording, vtables that are in another module are skipped, because the database doesn't have their contents. Virtuailor prints the names of these modules.
 * Loops over tables of functions, such as the C runtime's initializers, look like virtual calls and get structures too.
-* If the function's address is loaded before another call, no breakpoint is placed. Virtuailor prints a warning with the call's address.
+* If the function's address is loaded before another call, the call is skipped. Virtuailor prints a warning with the call's address.
 * A structure is built the first time its vtable is seen, and isn't rebuilt later.
 
 ### What was tested on IDA 9.5
@@ -119,6 +133,7 @@ Every function that was called virtually has an xref from each of those calls:
 
 ## How it works
 
+* `virtuailor_plugin.py` adds the toolbar button and the menu items.
 * `Main.py` goes over the code in the range, and adds the breakpoints or imports the recording.
 * `vtableAddress.py` decodes each call and finds the register that holds the vtable and the function's offset in it.
 * `BPCond.py` adds a vtable that a call used to the database. It is copied into the condition of each breakpoint.

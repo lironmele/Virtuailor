@@ -55,9 +55,10 @@ jobs:
       - name: Collect the ready to use folder
         shell: pwsh
         run: |
-          New-Item -ItemType Directory package\ttd | Out-Null
-          Copy-Item *.py, README.md, LICENSE package
-          Copy-Item ttd\VirtuailorTrace.exe package\ttd
+          New-Item -ItemType Directory package\Virtuailor\ttd | Out-Null
+          Copy-Item *.py, ida-plugin.json, README.md, LICENSE package\Virtuailor
+          Copy-Item -Recurse Images package\Virtuailor
+          Copy-Item ttd\VirtuailorTrace.exe package\Virtuailor\ttd
       - uses: actions/upload-artifact@v4
         with:
           name: Virtuailor
