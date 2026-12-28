@@ -2,15 +2,25 @@
 //
 //     VirtuailorTrace.exe <recording.run> <calls file> <results file>
 //
-// The calls file is written by TraceImport.py. Its first line describes the binary, and each of the others
-// is an instruction to look at and the register to read just before it runs (all numbers are hexadecimal):
+// The calls file is written by ReplayTool.py. Its first line describes the binary (all numbers are hexadecimal):
 //     <file name> \t <PE timestamp> \t <image size>
-//     <offset in the image> \t <register>
+// Each of the others is one of:
+//     load \t <offset in the image> \t <register> \t <displacement>
+//         An instruction that loads a function's address from [register + displacement], where the register points
+//         into a vtable. The displacement can be negative.
+//     iid \t <offset in the image>
+//         The ID of a COM interface, in the binary's data
 //
 // Each line of the results file is one of:
 //     value \t <offset in the image> \t <register's value, as an offset in the same image>
-//     other \t <offset in the image> \t <file name of another module that the value points into>
-// Values that aren't inside any module are never vtables, and are left out.
+//     outside \t <offset in the image> \t <location of the register's value> \t <location of the function>
+//         For calls that involve another module: the table or the function is in it. A location is
+//         <file name> \t <PE timestamp> \t <offset in that module>
+//         The file name is "*" for the binary itself, and "-" when it isn't in any module: a table on the heap,
+//         where the offset is its address, or a function whose address isn't in the recording.
+//     interface \t <offset of the interface's ID in the image> \t <location of the vtable>
+//         The binary asked for this interface, and got an object with this vtable
+// Everything else, such as tables on the heap with the binary's own functions, is left out.
 //
 // Progress is printed as "progress <percent>" lines, and errors go to stderr.
 
@@ -23,6 +33,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -30,6 +41,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 using namespace TTD;
@@ -41,6 +53,12 @@ struct Register
     size_t Size;
 };
 
+struct Load
+{
+    Register Base;
+    int64_t  Displacement;
+};
+
 struct Image
 {
     uint64_t    Base;
@@ -48,6 +66,7 @@ struct Image
     SequenceId  Load;
     SequenceId  Unload;
     std::string Name;
+    uint32_t    Timestamp;
     bool        IsTarget;
 
     bool Contains(uint64_t address, SequenceId time) const
@@ -58,10 +77,11 @@ struct Image
 
 struct Calls
 {
-    std::string                            ModuleName;
-    uint32_t                               Timestamp;
-    uint64_t                               ImageSize;
-    std::unordered_map<uint64_t, Register> Registers;  // by the instruction's offset in the image
+    std::string                        ModuleName;
+    uint32_t                           Timestamp;
+    uint64_t                           ImageSize;
+    std::unordered_map<uint64_t, Load> Loads;  // by the instruction's offset in the image
+    std::unordered_set<uint64_t>       InterfaceIds;
 };
 
 static std::string ToUtf8(std::wstring const& text)
@@ -130,12 +150,17 @@ static Calls ReadCalls(wchar_t const* path, uint16_t architecture)
     while (std::getline(file, line))
     {
         std::istringstream fields(line);
-        std::string offset, name;
-        fields >> offset >> name;
-        if (!name.empty())
+        std::string kind, offset, name, displacement;
+        fields >> kind >> offset >> name >> displacement;
+        if (kind == "iid")
+        {
+            calls.InterfaceIds.insert(std::stoull(offset, nullptr, 16));
+        }
+        else if (kind == "load")
         {
             std::ranges::transform(name, name.begin(), [](char c) { return static_cast<char>(tolower(c)); });
-            calls.Registers.emplace(std::stoull(offset, nullptr, 16), FindRegister(name, architecture));
+            calls.Loads.emplace(std::stoull(offset, nullptr, 16),
+                                Load{ FindRegister(name, architecture), std::stoll(displacement, nullptr, 16) });
         }
     }
     return calls;
@@ -155,7 +180,7 @@ static std::vector<Image> FindImages(IReplayEngineView const& engine, Calls cons
         bool const isTarget = module.Timestamp == calls.Timestamp && module.Size == calls.ImageSize;
         found |= isTarget;
         otherBuild |= !isTarget && _stricmp(name.c_str(), calls.ModuleName.c_str()) == 0;
-        images.push_back({ base, base + module.Size, instance.LoadTime, instance.UnloadTime, name, isTarget });
+        images.push_back({ base, base + module.Size, instance.LoadTime, instance.UnloadTime, name, module.Timestamp, isTarget });
     }
     if (!found)
     {
@@ -166,12 +191,103 @@ static std::vector<Image> FindImages(IReplayEngineView const& engine, Calls cons
     return images;
 }
 
+static Image const* FindOwner(std::vector<Image> const& images, uint64_t address, SequenceId time)
+{
+    auto const owner = std::ranges::find_if(images, [&](Image const& image) { return image.Contains(address, time); });
+    return owner != images.end() ? &*owner : nullptr;
+}
+
+// A call with the parameters (..., REFIID, void**, ...), such as QueryInterface and CoCreateInstance
+struct Request
+{
+    UniqueThreadId Thread;
+    uint64_t       ReturnAddress;
+    uint64_t       StackPointer;
+    uint64_t       Result;  // the void**
+};
+
 struct Results
 {
-    std::mutex                                 Lock;
-    std::set<std::pair<uint64_t, uint64_t>>    Values;
-    std::set<std::pair<uint64_t, std::string>> OtherModules;
+    std::mutex                              Lock;
+    std::set<std::pair<uint64_t, uint64_t>> Values;
+    std::set<std::string>                   Outside;     // the rest of each line in the results file
+    std::set<std::string>                   Interfaces;  // the same
+    // The first requests, by the offsets of the call and of the interface's ID
+    std::map<std::pair<uint64_t, uint64_t>, std::map<Position, Request>> Requests;
 };
+
+// One call can ask for the same interface from objects of different classes
+static constexpr size_t MaxRequestsPerCall = 8;
+
+// The replay has the memory that each instruction uses, even if the module that it's in wasn't recorded
+static std::optional<uint64_t> ReadPointer(IThreadView const& thread, uint64_t address, size_t size)
+{
+    if (size == sizeof(uint32_t))
+    {
+        address = static_cast<uint32_t>(address);
+    }
+    uint64_t value = 0;
+    MemoryBuffer const result = thread.QueryMemoryBuffer(GuestAddress{ address }, BufferView{ &value, size });
+    if (static_cast<uint64_t>(result.Address) != address || result.Memory.Size != size)
+    {
+        return std::nullopt;
+    }
+    return value;
+}
+
+static std::string Describe(Image const* image, uint64_t address)
+{
+    if (!image)
+    {
+        std::ostringstream text;
+        text << std::hex << "-\t0\t" << address;
+        return text.str();
+    }
+    std::ostringstream text;
+    text << std::hex << (image->IsTarget ? "*" : image->Name) << '\t' << image->Timestamp << '\t' << address - image->Base;
+    return text.str();
+}
+
+static Image const* FindTarget(std::vector<Image> const& images, uint64_t address, SequenceId time)
+{
+    auto const target = std::ranges::find_if(images, [&](Image const& image) { return image.IsTarget && image.Contains(address, time); });
+    return target != images.end() ? &*target : nullptr;
+}
+
+// The first integer arguments of a function. On x86 and x64, the call instruction already pushed the return address
+static std::vector<uint64_t> ReadArguments(IThreadView const& thread, uint16_t architecture)
+{
+    static constexpr size_t Count = 8;
+    std::vector<uint64_t> arguments;
+    RegisterContext const context = thread.GetCrossPlatformContext();
+    size_t size = sizeof(uint64_t);
+    if (architecture == PROCESSOR_ARCHITECTURE_AMD64)
+    {
+        auto const& registers = reinterpret_cast<AMD64_CONTEXT const&>(context);
+        arguments = { registers.Rcx, registers.Rdx, registers.R8, registers.R9 };
+    }
+    else if (architecture == PROCESSOR_ARCHITECTURE_ARM64)
+    {
+        auto const& registers = reinterpret_cast<ARM64_CONTEXT const&>(context);
+        arguments.assign(registers.X, registers.X + Count);
+    }
+    else
+    {
+        size = sizeof(uint32_t);
+    }
+    uint64_t stack = static_cast<uint64_t>(thread.GetStackPointer());
+    if (architecture != PROCESSOR_ARCHITECTURE_ARM64)
+    {
+        stack += size;
+    }
+    while (arguments.size() < Count)
+    {
+        // On x64, the stack also has room for the arguments that are in registers
+        std::optional<uint64_t> const value = ReadPointer(thread, stack + arguments.size() * size, size);
+        arguments.push_back(value.value_or(0));
+    }
+    return arguments;
+}
 
 static void ReadTrace(IReplayEngineView& engine, Calls const& calls, std::vector<Image> const& images, Results& results)
 {
@@ -181,7 +297,7 @@ static void ReadTrace(IReplayEngineView& engine, Calls const& calls, std::vector
         throw std::runtime_error("Couldn't start replaying the recording");
     }
 
-    auto const [first, last] = std::ranges::minmax_element(calls.Registers, {}, [](auto const& entry) { return entry.first; });
+    auto const [first, last] = std::ranges::minmax_element(calls.Loads, {}, [](auto const& entry) { return entry.first; });
     std::set<uint64_t> bases;
     for (Image const& image : images)
     {
@@ -207,14 +323,15 @@ static void ReadTrace(IReplayEngineView& engine, Calls const& calls, std::vector
                 continue;
             }
             uint64_t const offset = address - image.Base;
-            auto const found = calls.Registers.find(offset);
-            if (found == calls.Registers.end())
+            auto const found = calls.Loads.find(offset);
+            if (found == calls.Loads.end())
             {
                 return false;
             }
+            Load const& load = found->second;
             RegisterContext const context = thread->GetCrossPlatformContext();
             uint64_t value = 0;
-            memcpy(&value, reinterpret_cast<char const*>(&context) + found->second.Offset, found->second.Size);
+            memcpy(&value, reinterpret_cast<char const*>(&context) + load.Base.Offset, load.Base.Size);
 
             // Most calls see the same few values over and over
             thread_local std::unordered_map<uint64_t, uint64_t> lastValues;
@@ -225,24 +342,69 @@ static void ReadTrace(IReplayEngineView& engine, Calls const& calls, std::vector
             }
             seen->second = value;
 
-            auto const owner = std::ranges::find_if(images, [&](Image const& other) { return other.Contains(value, time); });
-            if (owner != images.end())
+            std::optional<uint64_t> const function = ReadPointer(*thread, value + load.Displacement, load.Base.Size);
+            Image const* const table = FindOwner(images, value, time);
+            Image const* const code = function ? FindOwner(images, *function, time) : nullptr;
+            bool const inTarget = table && table->IsTarget;
+            bool const inOther = table && !table->IsTarget;
+            // An address that isn't in any module isn't a function, or was generated at runtime
+            bool const isOutside = code ? inOther || !code->IsTarget : inOther && !function;
+
+            std::lock_guard const guard(results.Lock);
+            if (inTarget)
             {
-                std::lock_guard const guard(results.Lock);
-                if (owner->IsTarget)
-                {
-                    results.Values.emplace(offset, value - owner->Base);
-                }
-                else
-                {
-                    results.OtherModules.emplace(offset, owner->Name);
-                }
+                results.Values.emplace(offset, value - table->Base);
+            }
+            if (isOutside)
+            {
+                std::ostringstream line;
+                line << std::hex << offset << '\t' << Describe(table, value) << '\t' << Describe(code, function.value_or(0));
+                results.Outside.insert(line.str());
             }
             return false;
         }
         return false;
     };
     cursor->SetMemoryWatchpointCallback(onInstruction);
+
+    uint16_t const architecture = engine.GetSystemInfo().System.ProcessorArchitecture;
+    // Runs on each call and return instruction. The return address is null for returns
+    auto onCall = [&](GuestAddress, GuestAddress returnAddress, IThreadView const* thread)
+    {
+        if (static_cast<uint64_t>(returnAddress) == 0)
+        {
+            return;
+        }
+        uint64_t const address = static_cast<uint64_t>(thread->GetProgramCounter());
+        Position const position = thread->GetPosition();
+        Image const* const image = FindTarget(images, address, position.Sequence);
+        if (!image)
+        {
+            return;
+        }
+        std::vector<uint64_t> const arguments = ReadArguments(*thread, architecture);
+        for (size_t i = 0; i + 1 < arguments.size(); ++i)
+        {
+            uint64_t const id = arguments[i] - image->Base;
+            if (arguments[i] < image->Base || !calls.InterfaceIds.contains(id) || arguments[i + 1] < 0x10000)
+            {
+                continue;
+            }
+            std::lock_guard const guard(results.Lock);
+            auto& requests = results.Requests[{ address - image->Base, id }];
+            requests.try_emplace(position, Request{ thread->GetThreadInfo().UniqueId, static_cast<uint64_t>(returnAddress),
+                                                    static_cast<uint64_t>(thread->GetStackPointer()), arguments[i + 1] });
+            if (requests.size() > MaxRequestsPerCall)
+            {
+                requests.erase(std::prev(requests.end()));
+            }
+            break;
+        }
+    };
+    if (!calls.InterfaceIds.empty())
+    {
+        cursor->SetCallReturnCallback(onCall);
+    }
 
     PositionRange const lifetime = engine.GetLifetime();
     int lastPercent = -1;
@@ -268,6 +430,83 @@ static void ReadTrace(IReplayEngineView& engine, Calls const& calls, std::vector
     }
 }
 
+// Continues until the thread uses the pointer at this address, and returns the pointer. The memory that other modules
+// wrote is only in the recording from the moment that recorded code reads it
+static std::optional<uint64_t> WaitForRead(ICursor& cursor, UniqueThreadId thread, uint64_t address, size_t size)
+{
+    static constexpr StepCount Limit{ 10'000'000 };
+    std::optional<uint64_t> value;
+    auto onAccess = [&](ICursorView::MemoryWatchpointResult const& access, IThreadView const* view) -> bool
+    {
+        if (access.AccessType == DataAccessType::Read)
+        {
+            value = ReadPointer(*view, address, size);
+        }
+        return true;
+    };
+    MemoryWatchpointData const watchpoint{ GuestAddress{ address }, size, DataAccessMask::ReadWrite, thread };
+    cursor.AddMemoryWatchpoint(watchpoint);
+    cursor.SetMemoryWatchpointCallback(onAccess);
+    cursor.ReplayForward(Limit);
+    cursor.RemoveMemoryWatchpoint(watchpoint);
+    return value;
+}
+
+static void WaitForReturn(ICursor& cursor, Request const& request)
+{
+    auto onReturn = [&](ICursorView::MemoryWatchpointResult const&, IThreadView const* view) -> bool
+    {
+        // Otherwise it's a recursive call
+        return static_cast<uint64_t>(view->GetStackPointer()) >= request.StackPointer;
+    };
+    MemoryWatchpointData const watchpoint{ GuestAddress{ request.ReturnAddress }, 1, DataAccessMask::Execute, request.Thread };
+    cursor.AddMemoryWatchpoint(watchpoint);
+    cursor.SetMemoryWatchpointCallback(onReturn);
+    cursor.ReplayForward();
+    cursor.RemoveMemoryWatchpoint(watchpoint);
+}
+
+// Finds the vtables of the objects that the requests returned
+static void ReadInterfaces(IReplayEngineView& engine, std::vector<Image> const& images, Results& results)
+{
+    size_t const size = engine.GetSystemInfo().System.ProcessorArchitecture == PROCESSOR_ARCHITECTURE_INTEL ? 4 : 8;
+    UniqueCursor cursor{ engine.NewCursor() };
+    if (!cursor)
+    {
+        throw std::runtime_error("Couldn't start replaying the recording");
+    }
+    cursor->SetEventMask(EventMask::MemoryWatchpoint);
+    for (auto const& [ids, requests] : results.Requests)
+    {
+        for (auto const& [position, request] : requests)
+        {
+            // Lets Virtuailor cancel
+            printf("progress 100\n");
+            fflush(stdout);
+            cursor->SetPositionOnThread(request.Thread, position);
+            WaitForReturn(*cursor, request);
+            bool const returned = static_cast<uint64_t>(cursor->GetProgramCounter()) == request.ReturnAddress;
+            if (!returned || static_cast<int32_t>(cursor->GetBasicReturnValue()) < 0)
+            {
+                continue;
+            }
+            std::optional<uint64_t> const object = WaitForRead(*cursor, request.Thread, request.Result, size);
+            if (!object || *object == 0)
+            {
+                continue;
+            }
+            std::optional<uint64_t> const vtable = WaitForRead(*cursor, request.Thread, *object, size);
+            if (vtable && *vtable != 0)
+            {
+                std::ostringstream line;
+                line << std::hex << ids.second << '\t'
+                     << Describe(FindOwner(images, *vtable, cursor->GetPosition().Sequence), *vtable);
+                results.Interfaces.insert(line.str());
+            }
+        }
+    }
+}
+
 int wmain(int argc, wchar_t const* const argv[])
 {
     if (argc != 4)
@@ -289,9 +528,10 @@ int wmain(int argc, wchar_t const* const argv[])
         Calls const calls = ReadCalls(argv[2], engine->GetSystemInfo().System.ProcessorArchitecture);
         std::vector<Image> const images = FindImages(*engine, calls);
         Results results;
-        if (!calls.Registers.empty())
+        if (!calls.Loads.empty())
         {
             ReadTrace(*engine, calls, images, results);
+            ReadInterfaces(*engine, images, results);
         }
 
         std::ofstream file(argv[3], std::ios::trunc);
@@ -300,9 +540,13 @@ int wmain(int argc, wchar_t const* const argv[])
         {
             file << "value\t" << offset << '\t' << value << '\n';
         }
-        for (auto const& [offset, name] : results.OtherModules)
+        for (std::string const& line : results.Outside)
         {
-            file << "other\t" << offset << '\t' << name << '\n';
+            file << "outside\t" << line << '\n';
+        }
+        for (std::string const& line : results.Interfaces)
+        {
+            file << "interface\t" << line << '\n';
         }
         file.close();
         if (!file)
