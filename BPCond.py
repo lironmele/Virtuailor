@@ -69,22 +69,39 @@ def virtuailor_hook(call_offset, register_vtable, adjust, offset, operand):
             return None
         return tif
 
+    def get_struct_name(vtable_name):
+        # The vtable name can hold characters that aren't valid in a type name (??_7Foo@@6B@)
+        return "".join(c if c.isalnum() or c == "_" else "_" for c in vtable_name) + "_struct"
+
+    comment_prefix = "Was called from offset: "
+
+    def get_callers(udm):
+        return udm.cmt[len(comment_prefix):].split(", ") if udm.cmt.startswith(comment_prefix) else []
+
+    def is_known_call(vtable, caller):
+        tif = ida_typeinf.tinfo_t()
+        if not tif.get_named_type(None, get_struct_name(ida_name.get_name(vtable))):
+            return False
+        udm = tif.get_udm_by_offset(offset * 8)[1]
+        return udm is not None and caller in get_callers(udm)
+
     def add_member_comment(tif, caller):
         index, udm = tif.get_udm_by_offset(offset * 8)
         if udm is None:
             return
-        prefix = "Was called from offset: "
         if not udm.cmt:
-            tif.set_udm_cmt(index, prefix + caller)
-        elif udm.cmt.startswith(prefix) and caller not in udm.cmt[len(prefix):].split(", "):
+            tif.set_udm_cmt(index, comment_prefix + caller)
+        elif udm.cmt.startswith(comment_prefix) and caller not in get_callers(udm):
             tif.set_udm_cmt(index, udm.cmt + ", " + caller)
 
     ip = ida_dbg.get_ip_val()
     vtable = idc.get_reg_value(register_vtable) - adjust
-    seen = globals().setdefault("_virtuailor_seen", set())
-    if (ip, vtable) in seen:
+    call_addr = ida_nalt.get_imagebase() + call_offset
+    caller = hex(offset_in_segment(call_addr))
+    # The database itself tells which calls were already handled, so it stays right after an undo or
+    # when a snapshot is restored
+    if is_known_call(vtable, caller):
         return
-    seen.add((ip, vtable))
 
     # Indirect calls through ordinary function pointers aren't vtables: the table can't be on the
     # heap or the stack, the called entry has to point to code, and so do the ones before it (or be null)
@@ -101,15 +118,13 @@ def virtuailor_hook(call_offset, register_vtable, adjust, offset, operand):
         if entry and not is_executable(entry):
             return
 
-    call_addr = ida_nalt.get_imagebase() + call_offset
     name_function(func)
-    # The vtable name can hold characters that aren't valid in a type name (??_7Foo@@6B@)
-    struct_name = "".join(c if c.isalnum() or c == "_" else "_" for c in name_vtable(vtable)) + "_struct"
+    struct_name = get_struct_name(name_vtable(vtable))
     tif = ida_typeinf.tinfo_t()
     if not tif.get_named_type(None, struct_name):
         tif = create_vtable_struct(struct_name, vtable)
     if tif:
-        add_member_comment(tif, hex(offset_in_segment(call_addr)))
+        add_member_comment(tif, caller)
         idc.op_stroff(ip, operand, tif.get_tid(), adjust)
     is_tail_call = not idc.print_insn_mnem(call_addr).upper().startswith(("CALL", "BLR"))
     ida_xref.add_cref(call_addr, func, (ida_xref.fl_JN if is_tail_call else ida_xref.fl_CN) | ida_xref.XREF_USER)

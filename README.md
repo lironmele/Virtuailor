@@ -78,7 +78,6 @@ Every function that was called virtually has an xref from each of those calls:
 
 * If the function's address is loaded before another call, no breakpoint is placed. Virtuailor prints a warning with the call's address.
 * A structure is built the first time its vtable is seen, and isn't rebuilt later.
-* A call is processed once per vtable in each IDA session. After restoring a snapshot, restart IDA before running the program again.
 
 ### What was tested on IDA 9.5
 
