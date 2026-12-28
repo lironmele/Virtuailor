@@ -28,7 +28,7 @@ def import_recording(recording, calls):
     """
     :param calls: list of vtableAddress.VirtualCall
     """
-    if ida_dbg.is_debugger_on():
+    if ida_dbg.get_process_state() != ida_dbg.DSTATE_NOTASK:
         raise ReplayTool.ReplayError("Stop the debugger before importing a recording")
     image_base = ida_nalt.get_imagebase()
     registers = {call.address - image_base: call.register for call in calls}
