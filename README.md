@@ -18,12 +18,18 @@ This is a fork of [0xgalz/Virtuailor](https://github.com/0xgalz/Virtuailor) by G
 * A debugger that can run the target, local or remote, or a TTD recording of it
 * An Intel x86, Intel x64 or AArch64 binary
 
+## Installation
+
+Put the whole folder in IDA's user plugins folder, as `plugins/Virtuailor`, and restart IDA. The user folder is `%APPDATA%\Hex-Rays\IDA Pro` on Windows and `~/.idapro` on Linux and macOS.
+
+You can also use Virtuailor without installing it: choose File -> Script file... and open `Main.py`, instead of choosing Edit -> Plugins -> Virtuailor.
+
 ## Usage
 
 ### With a debugger
 
 1. Optional, but recommended: take a database snapshot (Ctrl+Shift+T).
-2. Choose File -> Script file... and open `Main.py`.
+2. Choose Edit -> Plugins -> Virtuailor.
 3. Choose the address range. To target the whole binary, leave both addresses as they are.
 4. Choose "Add breakpoints" and press OK. Then start the program with IDA's debugger and use the features you want to understand. Only calls that actually run are resolved.
 
@@ -54,7 +60,11 @@ Then:
 
 2. Use the features you want to understand, and stop the recording with `ttd.exe -stop <PID>`. TTD can't detach from the process, so restart it when you're done.
 3. Copy the `.run` file to the computer with IDA.
-4. Run `Main.py`, choose "Learn from a Time Travel Debugging recording", and choose the file.
+4. Open the binary's database, press the Virtuailor button in the toolbar (or File -> Load file -> Import TTD recording into Virtuailor...), and choose the file.
+
+   ![The toolbar button](Images/import.png)
+
+To use only part of the binary, choose Edit -> Plugins -> Virtuailor instead, which asks for an address range too.
 
 The database has to be of the same build as the binary in the recording. You can import several recordings into the same database, and each one adds to what's already there. TTD can't record drivers or protected processes (PPL).
 
@@ -119,6 +129,7 @@ Every function that was called virtually has an xref from each of those calls:
 
 ## How it works
 
+* `virtuailor_plugin.py` adds the toolbar button and the menu items.
 * `Main.py` goes over the code in the range, and adds the breakpoints or imports the recording.
 * `vtableAddress.py` decodes each call and finds the register that holds the vtable and the function's offset in it.
 * `BPCond.py` adds a vtable that a call used to the database. It is copied into the condition of each breakpoint.

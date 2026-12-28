@@ -32,23 +32,28 @@ def find_virtual_calls(start, end):
     return calls
 
 
+def import_recording(recording, start, end):
+    print("Virtuailor - Started")
+    try:
+        TraceImport.import_recording(recording, find_virtual_calls(start, end))
+    except ReplayTool.ReplayError as e:
+        print("Virtuailor - %s" % e)
+        ida_kernwin.warning("Virtuailor\n\n%s" % e)
+
+
 def main():
     options = GUI.ask_options(ida_ida.inf_get_min_ea(), ida_ida.inf_get_max_ea())
     if not options:
         return
     start, end, recording = options
+    if recording:
+        import_recording(recording, start, end)
+        return
     print("Virtuailor - Started")
     calls = find_virtual_calls(start, end)
-    if recording:
-        try:
-            TraceImport.import_recording(recording, calls)
-        except ReplayTool.ReplayError as e:
-            print("Virtuailor - %s" % e)
-            ida_kernwin.warning("Virtuailor\n\n%s" % e)
-    else:
-        for call in calls:
-            AddBP.add(call.address, vtableAddress.get_bp_condition(call))
-        print("Virtuailor - Finished, %d breakpoints were added" % len(calls))
+    for call in calls:
+        AddBP.add(call.address, vtableAddress.get_bp_condition(call))
+    print("Virtuailor - Finished, %d breakpoints were added" % len(calls))
 
 
 if __name__ == '__main__':
