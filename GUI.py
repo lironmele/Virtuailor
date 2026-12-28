@@ -1,4 +1,5 @@
 import os
+import sys
 
 from PySide6 import QtWidgets
 
@@ -17,11 +18,8 @@ class VirtuailorBasicGUI(QtWidgets.QDialog):
         form.addRow("End Address:", self.stop_line)
         layout.addLayout(form)
 
-        self.live = QtWidgets.QRadioButton("Add breakpoints, and learn from a debugging session")
-        self.live.setChecked(True)
         self.trace = QtWidgets.QRadioButton("Learn from a Time Travel Debugging recording:")
-        layout.addWidget(self.live)
-        layout.addWidget(self.trace)
+        self.live = QtWidgets.QRadioButton("Add breakpoints, and learn from a live debugging session")
         recording_row = QtWidgets.QHBoxLayout()
         self.recording_line = QtWidgets.QLineEdit()
         self.recording_line.setPlaceholderText("Recording (.run)")
@@ -30,12 +28,16 @@ class VirtuailorBasicGUI(QtWidgets.QDialog):
         self.browse_button.clicked.connect(self.browse)
         recording_row.addWidget(self.recording_line)
         recording_row.addWidget(self.browse_button)
+        layout.addWidget(self.trace)
         layout.addLayout(recording_row)
+        layout.addWidget(self.live)
         for widget in (self.recording_line, self.browse_button):
             widget.setEnabled(False)
             self.trace.toggled.connect(widget.setEnabled)
-        if os.name != "nt":
-            self.trace.setEnabled(False)
+        can_import = sys.platform == "win32"
+        self.trace.setEnabled(can_import)
+        (self.trace if can_import else self.live).setChecked(True)
+        if not can_import:
             self.trace.setToolTip("Only available in IDA for Windows")
 
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok

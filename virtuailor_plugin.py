@@ -9,7 +9,8 @@ import ida_kernwin
 
 FOLDER = os.path.dirname(os.path.abspath(__file__))
 ACTION = "virtuailor:import_recording"
-TOOLBAR = "VirtuailorToolBar"
+# A toolbar of our own would start hidden
+TOOLBAR = "FileToolBar"
 MENU = "File/Load file/"
 
 
@@ -43,7 +44,6 @@ class VirtuailorPlugmod(ida_idaapi.plugmod_t):
             "Learn vtables from a Time Travel Debugging recording (.run) of this binary. "
             "Needs a Windows binary, and IDA for Windows", self.icon))
         ida_kernwin.attach_action_to_menu(MENU, ACTION, ida_kernwin.SETMENU_APP)
-        ida_kernwin.create_toolbar(TOOLBAR, "Virtuailor")
         ida_kernwin.attach_action_to_toolbar(TOOLBAR, ACTION)
 
     def run(self, arg):
@@ -51,8 +51,7 @@ class VirtuailorPlugmod(ida_idaapi.plugmod_t):
         return True
 
     def term(self):
-        ida_kernwin.unregister_action(ACTION)
-        ida_kernwin.delete_toolbar(TOOLBAR)
+        ida_kernwin.unregister_action(ACTION)  # also takes it off the toolbar and the menu
         ida_kernwin.free_custom_icon(self.icon)
 
 
