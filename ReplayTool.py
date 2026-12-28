@@ -1,6 +1,6 @@
 # Runs VirtuailorTrace.exe. Doesn't use IDA, so it can be tested without it.
-import glob
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -53,8 +53,13 @@ def run(recording, module, timestamp, image_size, registers, on_progress=lambda 
         raise ReplayError("Recordings can only be read on Windows")
     if not os.path.isfile(TOOL):
         raise ReplayError("%s is missing. See \"Using a TTD recording\" in the README" % TOOL)
-    env = dict(os.environ, PATH=find_replay_dlls() + os.pathsep + os.environ.get("PATH", ""))
+    dll_folder = find_replay_dlls()
     with tempfile.TemporaryDirectory(prefix="virtuailor") as folder:
+        if dll_folder != TOOL_DIR:
+            # Windows doesn't let other programs load DLLs from an installed package's folder, only read them
+            for dll in DLLS:
+                shutil.copyfile(os.path.join(dll_folder, dll), os.path.join(folder, dll))
+        env = dict(os.environ, PATH=folder + os.pathsep + os.environ.get("PATH", ""))
         calls, results = os.path.join(folder, "calls.txt"), os.path.join(folder, "results.txt")
         write_calls(calls, module, timestamp, image_size, registers)
         with open(os.path.join(folder, "errors.txt"), "w+", errors="replace") as errors:
