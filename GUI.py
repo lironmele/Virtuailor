@@ -1,62 +1,42 @@
-import string
-import binascii
-from PyQt5 import QtCore, QtGui, QtWidgets
+from PySide6 import QtWidgets
+
 
 class VirtuailorBasicGUI(QtWidgets.QDialog):
-    values_cb = None
-    start_line = None
-    stop_line = None
-    base_line = None
+    def __init__(self, start, end, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Virtuailor")
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addWidget(QtWidgets.QLabel("Please choose an address range (in hex).\n\n"
+                                          "To target the whole binary, leave both addresses as they are."))
+        form = QtWidgets.QFormLayout()
+        self.start_line = QtWidgets.QLineEdit("%x" % start)
+        self.stop_line = QtWidgets.QLineEdit("%x" % end)
+        form.addRow("Start Address:", self.start_line)
+        form.addRow("End Address:", self.stop_line)
+        layout.addLayout(form)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok
+                                             | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
 
-    def populate_form(self, defaults):
-        layout = QtWidgets.QVBoxLayout() # TODO implement exit()
-        layout.addWidget(QtWidgets.QLabel("Virtuailor- \n\n Please Choose Address range (in hex)"))
-        layout.addWidget(QtWidgets.QLabel("\n In case you would like to target all the binary, just leave the "
-                                          "addresses in both start and end fields. \n "))
+    def accept(self):
+        try:
+            self.get_range()
+        except ValueError:
+            QtWidgets.QMessageBox.warning(self, "Virtuailor", "The addresses must be hexadecimal numbers.")
+            return
+        super().accept()
 
-        start_label = QtWidgets.QLabel()
-        start_label.setText("Start Address:")
-        layout.addWidget(start_label)
+    def get_range(self):
+        return int(self.start_line.text(), 16), int(self.stop_line.text(), 16)
 
-        self.start_line = QtWidgets.QLineEdit()
-        self.start_line.setObjectName("start_line")
-        self.start_line.setText(str(defaults['start']))
-        layout.addWidget(self.start_line)
 
-        stop_label = QtWidgets.QLabel()
-        stop_label.setText("End Address:")
-        layout.addWidget(stop_label)
-
-        self.stop_line = QtWidgets.QLineEdit()
-        self.stop_line.setObjectName("stop_line")
-        self.stop_line.setText(str(defaults['end']))
-        layout.addWidget(self.stop_line)
-
-        button_ok = QtWidgets.QPushButton('&OK')
-        button_ok.setDefault(True)
-        button_ok.clicked.connect(self.on_button_clicked)
-        layout.addWidget(button_ok)
-
-        button_cancel = QtWidgets.QPushButton('&Cancel')
-        button_cancel.setDefault(True)
-        button_cancel.clicked.connect(self.on_button_clicked_cancel)
-        layout.addWidget(button_cancel)
-
-        self.setLayout(layout)
-
-    def __init__(self, cb, defaults):
-        self.values_cb = cb
-        QtWidgets.QDialog.__init__(self, None, QtCore.Qt.WindowSystemMenuHint | QtCore.Qt.WindowTitleHint)
-        self.populate_form(defaults)
-
-    def on_button_clicked(self):
-        start = int(self.start_line.text(), 16)
-        end = int(self.stop_line.text(), 16)
-
-        self.values_cb(start, end)
-        self.close()
-
-    def on_button_clicked_cancel(self):
-        self.start_line.text = "banana"
-        self.close()
-
+def ask_range(start, end):
+    """
+    :return: (start, end), None if the user canceled
+    """
+    dialog = VirtuailorBasicGUI(start, end)
+    if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+        return dialog.get_range()
+    return None
