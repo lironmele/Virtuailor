@@ -9,3 +9,8 @@ AddBP.pyc
 vtableAddress.pyc
 
 __pycache__/
+
+/ttd/sdk/
+/ttd/*.exe
+/ttd/*.dll
+/ttd/*.obj

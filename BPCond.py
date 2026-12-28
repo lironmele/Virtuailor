@@ -1,19 +1,24 @@
-# This is the breakpoint condition code, for every supported architecture.
-# The whole file becomes the condition text, so saved breakpoints keep working when the IDB is
-# reopened without Virtuailor. Every value inside the <<< >>> is filled in by "vtableAddress.py":
+# What Virtuailor does with a vtable that a call used. It has two users:
+#    * The breakpoints: this whole file becomes the start of their condition text (see
+#      vtableAddress.get_bp_condition), so saved breakpoints keep working when the IDB is reopened without
+#      Virtuailor. That's why everything, including the imports, is inside the function.
+#    * TraceImport.py, for vtables that come from a TTD recording.
+# Parameters:
 #    * call_offset -> The offset of the virtual call from the image base (survives ASLR rebasing)
-#    * register_vtable -> The register that points to the vtable (or into it, see adjust)
 #    * adjust -> How far into the vtable the register already points
 #    * offset -> The offset of the called function from the vtable base pointer
-#    * operand -> The operand of the breakpoint's instruction that reads the vtable
+#    * operand -> The operand of the instruction at ip that reads the vtable
+#    * ip -> The instruction that reads the vtable, where the breakpoint is
+#    * register_value -> The value of the register that points to the vtable (or into it, see adjust)
+#    * read_ptr -> Reads a pointer from the debugged process or from the database
+# Returns whether the register pointed to a vtable
 
 
-def virtuailor_hook(call_offset, register_vtable, adjust, offset, operand):
-    import ida_bytes, ida_dbg, ida_funcs, ida_ida, ida_name, ida_nalt, ida_segment, ida_typeinf, ida_ua, ida_xref
+def virtuailor_hook(call_offset, adjust, offset, operand, ip, register_value, read_ptr):
+    import ida_bytes, ida_funcs, ida_ida, ida_name, ida_nalt, ida_segment, ida_typeinf, ida_ua, ida_xref
     import idc
 
     ptr_size = 8 if ida_ida.inf_is_64bit() else 4
-    read_ptr = idc.read_dbg_qword if ptr_size == 8 else idc.read_dbg_dword
 
     def is_executable(ea):
         return idc.get_segm_start(ea) != idc.BADADDR and (
@@ -94,29 +99,28 @@ def virtuailor_hook(call_offset, register_vtable, adjust, offset, operand):
         elif udm.cmt.startswith(comment_prefix) and caller not in get_callers(udm):
             tif.set_udm_cmt(index, udm.cmt + ", " + caller)
 
-    ip = ida_dbg.get_ip_val()
-    vtable = idc.get_reg_value(register_vtable) - adjust
+    vtable = register_value - adjust
     call_addr = ida_nalt.get_imagebase() + call_offset
     caller = hex(offset_in_segment(call_addr))
     # The database itself tells which calls were already handled, so it stays right after an undo or
     # when a snapshot is restored
     if is_known_call(vtable, caller):
-        return
+        return True
 
     # Indirect calls through ordinary function pointers aren't vtables: the table can't be on the
     # heap or the stack, the called entry has to point to code, and so do the ones before it (or be null)
     if idc.get_segm_start(vtable) == idc.BADADDR:
-        return
+        return False
     if not idc.get_segm_attr(vtable, idc.SEGATTR_FLAGS) & ida_segment.SFL_LOADER \
             and idc.get_segm_attr(vtable, idc.SEGATTR_PERM) & ida_segment.SEGPERM_WRITE:
-        return
+        return False
     func = read_ptr(vtable + offset)
     if not func or not is_executable(func):
-        return
+        return False
     for slot in range(0, offset, ptr_size):
         entry = read_ptr(vtable + slot)
         if entry and not is_executable(entry):
-            return
+            return False
 
     name_function(func)
     struct_name = get_struct_name(name_vtable(vtable))
@@ -128,11 +132,4 @@ def virtuailor_hook(call_offset, register_vtable, adjust, offset, operand):
         idc.op_stroff(ip, operand, tif.get_tid(), adjust)
     is_tail_call = not idc.print_insn_mnem(call_addr).upper().startswith(("CALL", "BLR"))
     ida_xref.add_cref(call_addr, func, (ida_xref.fl_JN if is_tail_call else ida_xref.fl_CN) | ida_xref.XREF_USER)
-
-
-try:
-    virtuailor_hook(<<<call_offset>>>, "<<<register_vtable>>>", <<<adjust>>>, <<<offset>>>, <<<operand>>>)
-except Exception:
-    import traceback
-    print("Virtuailor - Error in the breakpoint of the call at image offset 0x%x" % <<<call_offset>>>)
-    traceback.print_exc()
+    return True

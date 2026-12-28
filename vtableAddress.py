@@ -1,4 +1,5 @@
 from __future__ import print_function
+import collections
 import os
 import re
 
@@ -15,6 +16,21 @@ IGNORED_REGISTERS = ("rsp", "esp", "rbp", "ebp", "SP", "X29", "X16")
 GUARD_DISPATCH = re.compile(r"guard_(xfg_)?dispatch_icall")
 GUARD_CHECK = re.compile(r"guard_(xfg_)?check_icall")
 RAX = 0
+# Added after BPCond.py, which has the function
+BREAKPOINT_CODE = """
+
+try:
+    import ida_dbg, ida_ida, idc
+    virtuailor_hook(%d, %d, %d, %d, ida_dbg.get_ip_val(), idc.get_reg_value("%s"),
+                    idc.read_dbg_qword if ida_ida.inf_is_64bit() else idc.read_dbg_dword)
+except Exception:
+    import traceback
+    print("Virtuailor - Error in the breakpoint of the call at image offset 0x%x")
+    traceback.print_exc()
+"""
+
+# address: the instruction that reads the vtable, where the breakpoint goes. The rest is explained in BPCond.py
+VirtualCall = collections.namedtuple("VirtualCall", "address call_offset register adjust offset operand")
 
 
 def get_processor_architecture():
@@ -141,47 +157,46 @@ def get_adjustment(load, reg):
     return adjust
 
 
-def get_bp_condition(call_addr, register_vtable, adjust, offset, operand):
+def get_bp_condition(call):
+    """
+    :param call: a VirtualCall
+    """
     with open(CONDITION_FILE, "r") as f1:
-        bp_cond_text = f1.read()
-    for name, value in (("call_offset", call_addr - ida_nalt.get_imagebase()), ("register_vtable", register_vtable),
-                        ("adjust", adjust), ("offset", offset), ("operand", operand)):
-        bp_cond_text = bp_cond_text.replace("<<<%s>>>" % name, str(value))
-    return bp_cond_text
+        return f1.read() + BREAKPOINT_CODE % (call.call_offset, call.adjust, call.offset, call.operand, call.register,
+                                              call.call_offset)
 
 
-def write_vtable2file(call_addr):
+def find_virtual_call(call_addr):
     """
     :param call_addr: The address of an instruction
-    :return: The break point condition and the break point address, ("", BADADDR) if it isn't a virtual call
+    :return: VirtualCall, None if it isn't a virtual call
     """
-    not_virtual = "", idc.BADADDR
     call = decode(call_addr)
     if not call:
-        return not_virtual
+        return None
     dispatch = is_guard_dispatch(call)
     # Virtual tail calls are indirect jumps, but so are switches
     if not dispatch and not is_call(call) and not (
             ida_idp.is_indirect_jump_insn(call) and ida_nalt.get_switch_info(call.ea) is None):
-        return not_virtual
+        return None
 
     if dispatch or call.ops[0].type == ida_ua.o_reg:
         # The function's address was loaded earlier: break on the load, where the vtable is known
         bp_insn, operand = find_function_load(call, RAX if dispatch else call.ops[0].reg), 1
         if not bp_insn:
-            return not_virtual
+            return None
     else:
         bp_insn, operand = call, 0  # call [reg+offset]
 
     memory = get_memory_operand(bp_insn, operand)
     if not memory:
-        return not_virtual
+        return None
     reg, displacement = memory
     register_vtable = ida_idp.get_reg_name(reg, pointer_size())
     if register_vtable in IGNORED_REGISTERS:
-        return not_virtual
+        return None
     adjust = get_adjustment(bp_insn, reg)
     offset = displacement + adjust
     if offset < 0 or offset % pointer_size():
-        return not_virtual
-    return get_bp_condition(call_addr, register_vtable, adjust, offset, operand), bp_insn.ea
+        return None
+    return VirtualCall(bp_insn.ea, call_addr - ida_nalt.get_imagebase(), register_vtable, adjust, offset, operand)
