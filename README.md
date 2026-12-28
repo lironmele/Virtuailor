@@ -117,7 +117,7 @@ Every function that was called virtually has an xref from each of those calls:
 
 * With a recording, vtables that are in another module are skipped, because the database doesn't have their contents. Virtuailor prints the names of these modules.
 * Loops over tables of functions, such as the C runtime's initializers, look like virtual calls and get structures too.
-* If the function's address is loaded before another call, no breakpoint is placed. Virtuailor prints a warning with the call's address.
+* If the function's address is loaded before another call, the call is skipped. Virtuailor prints a warning with the call's address.
 * A structure is built the first time its vtable is seen, and isn't rebuilt later.
 
 ### What was tested on IDA 9.5
