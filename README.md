@@ -6,7 +6,7 @@ The tool constructed from 2 parts, static and dynamic.
 
 The first is the static part, contains the following capabilities:
 * Detects indirect calls.
-* Hooks the value assignment of the indirect calls using conditional breakpoints (the hook code). 
+* Hooks the instruction that reads the vtable using conditional breakpoints (the hook code): the call itself for `call [rax+18h]`, or the load of the function's address for `call rdx`.
 
 The second is the dynamic part, contains the following capabilities:
 * Creates vtable structures. 
@@ -17,18 +17,10 @@ The second is the dynamic part, contains the following capabilities:
 
 ## How to Use?
 
->>Virtuailor now supports IDA versions from 7.0 to the newest version (7.5), if you are using IDA versions older than 7.4 you will need to switch to branch beforeIDA-7.4, master branch supports the newest version available (7.5).
+>>This fork supports IDA 9.5 (Python 3, PySide6). For IDA 7.x use the [original repository](https://github.com/0xgalz/Virtuailor).
 
 1. By default Virtuailor will look for virtual calls in ALL the addresses in the code.
-If you want to limit the code only for specific address range, no problem, just edit the *Main* file to add the range you want to target in the variables start_addr_range and end_addr_range:
-
-```python
-if __name__ == '__main__':
-
-    start_addr_range = idc.MinEA()  # You can change the virtual calls address range
-    end_addr_range = idc.MaxEA()
-    add_bp_to_virtual_calls(start_addr_range, end_addr_range)
-```
+If you want to limit it to a specific address range, enter it in the dialog that opens when the script runs.
 
 2. Optional, (but extremely recommended), create a snapshot of your idb. Just press ctrl+shift+t and create a snapshot.
 

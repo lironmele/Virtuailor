@@ -1,143 +1,122 @@
-# This is the breakpoint condition code.
-# Every value inside the <<< >>> is an argument that will be replaced by "vtableAddress.py"
-# The arguments are:
-#    * start_addr -> The offset of the virtual call from the beginning of its segment
-#    * register_vtable -> The register who points to the vtable
-#    * offset -> The offset of the relevant function from the vtable base pointer
+# This is the breakpoint condition code, for every supported architecture.
+# The whole file becomes the condition text, so saved breakpoints keep working when the IDB is
+# reopened without Virtuailor. Every value inside the <<< >>> is filled in by "vtableAddress.py":
+#    * call_offset -> The offset of the virtual call from the image base (survives ASLR rebasing)
+#    * register_vtable -> The register that points to the vtable (or into it, see adjust)
+#    * adjust -> How far into the vtable the register already points
+#    * offset -> The offset of the called function from the vtable base pointer
+#    * operand -> The operand of the breakpoint's instruction that reads the vtable
 
 
-def get_fixed_name_for_object(address, prefix=""):
-    """
-    :param address: string, the object's address we want to calculate its offset
-    :param prefix: string, a prefix for the object name
-    :param suffix: string, a suffix for the object name
-    :return: returns the new name of the object with calculated offset from the base addr -> "prefix + offset + suffix"
-      !! In case the object (in this case function) doesn't starts with "sub_" the returned name will be the old name
-    """
-    v_func_name = idc.get_func_name(int(address))
-    calc_func_name = int(address) - idc.get_segm_start(int(address))
-    if v_func_name[:4] == "sub_":
-        v_func_name =  prefix + str(calc_func_name)
-    elif v_func_name == "":
-        v_func_name =  prefix + str(calc_func_name) # The name will be the offset from the beginning of the segment
-    return v_func_name
+def virtuailor_hook(call_offset, register_vtable, adjust, offset, operand):
+    import ida_bytes, ida_dbg, ida_funcs, ida_ida, ida_name, ida_nalt, ida_segment, ida_typeinf, ida_ua, ida_xref
+    import idc
 
-def get_vtable_and_vfunc_addr(is_brac, register_vtable, offset):
-    """
-    :param is_brac: number, if the call/ assignment is byRef the value is -1
-    :param register_vtable: string, the register used in the virtual call
-    :param offset: number, the offset of the function in the vtables used in on the bp opcode
-    :return: return the addresses of the vtable and the virtual function from the relevant register
-    """
-    if is_brac == -1: # check it in both start addr and bp if both are [] than anf just than change is_brac
-        p_vtable_addr = idc.get_reg_value(register_vtable)
-        pv_func_addr = p_vtable_addr + offset
-        v_func_addr = get_wide_dword(pv_func_addr)
-        return p_vtable_addr, v_func_addr
-    else:
-        p_vtable_addr = get_wide_dword(idc.get_reg_value(register_vtable))
-        pv_func_addr = p_vtable_addr + offset
-        v_func_addr = get_wide_dword(pv_func_addr)
-        return p_vtable_addr, v_func_addr
+    ptr_size = 8 if ida_ida.inf_is_64bit() else 4
+    read_ptr = idc.read_dbg_qword if ptr_size == 8 else idc.read_dbg_dword
 
-def add_comment_to_struct_members(struct_id, vtable_func_offset, start_address):
-     # add comment to the vtable struct members
-    cur_cmt = idc.get_member_cmt(struct_id, vtable_func_offset, 1)
-    new_cmt = ""
-    if cur_cmt:
-        if cur_cmt[:23] != "Was called from offset:":
-            new_cmt = cur_cmt
-        else:
-            new_cmt = cur_cmt + ", " + start_address
-    else:
-        new_cmt = "Was called from offset: " + start_address
-    succ1 = idc.set_member_cmt(struct_id, vtable_func_offset, new_cmt, 1)
-    return  succ1
+    def is_executable(ea):
+        return idc.get_segm_start(ea) != idc.BADADDR and (
+            idc.get_segm_attr(ea, idc.SEGATTR_PERM) & ida_segment.SEGPERM_EXEC != 0
+            or idc.get_segm_attr(ea, idc.SEGATTR_TYPE) == ida_segment.SEG_CODE)
 
-def add_all_functions_to_struct(start_address, struct_id, p_vtable_addr, offset):
-    vtable_func_offset = 0
-    vtable_func_value = get_wide_dword(p_vtable_addr)
-    # Add all the vtable's functions to the vtable struct
-    while vtable_func_value != 0:
-        v_func_name = idc.get_func_name(vtable_func_value)
-        if v_func_name == '':
-            vtable_func_value = get_wide_dword(vtable_func_value)
-            v_func_name = idc.get_func_name(vtable_func_value)
-            if v_func_name == '':
-                print ("Error in adding functions to struct, at BP address::0x%08x" % (start_address))
-        # Change function name
-        v_func_name = get_fixed_name_for_object(int(vtable_func_value), "vfunc_")
-        idaapi.set_name(vtable_func_value, v_func_name, idaapi.SN_FORCE)
-        # Add to structure
-        succ = idc.add_struc_member(struct_id, v_func_name, vtable_func_offset , FF_DWORD, -1, 4)
-        if offset == vtable_func_offset:
-            add_comment_to_struct_members(struct_id, vtable_func_offset, start_address)
-        vtable_func_offset += 4
-        vtable_func_value = get_wide_dword(p_vtable_addr + vtable_func_offset)
+    def offset_in_segment(ea):
+        return ea - idc.get_segm_start(ea)
+
+    def name_function(ea):
+        """Names a virtual function, unless it already has a meaningful name, and returns its name"""
+        if not ida_funcs.get_func(ea):
+            # Fixes undefined virtual functions (common in firmware)
+            if not ida_bytes.is_code(ida_bytes.get_flags(ea)):
+                ida_ua.create_insn(ea)
+            ida_funcs.add_func(ea)
+        name = ida_name.get_name(ea)
+        if name == "" or name.startswith(("sub_", "loc_", "unk_")):
+            name = "vfunc_%d" % offset_in_segment(ea)
+            ida_name.set_name(ea, name, ida_name.SN_FORCE | ida_name.SN_NOWARN)
+            name = ida_name.get_name(ea) or name
+        return name
+
+    def name_vtable(ea):
+        if not ida_bytes.has_name(ida_bytes.get_flags(ea)):
+            ida_name.set_name(ea, "vtable_%d" % offset_in_segment(ea), ida_name.SN_FORCE | ida_name.SN_NOWARN)
+        return ida_name.get_name(ea) or "vtable_%d" % offset_in_segment(ea)
+
+    def create_vtable_struct(name, vtable):
+        udt = ida_typeinf.udt_type_data_t()
+        used = set()
+        slot = 0
+        while True:
+            func = read_ptr(vtable + slot)
+            is_func = bool(func) and is_executable(func)
+            # The table ends at the first value that isn't a function, or where another one starts
+            if slot > offset and (not is_func or ida_xref.get_first_dref_to(vtable + slot) != idc.BADADDR):
+                break
+            member = name_function(func) if is_func else "field_%X" % slot
+            if member in used:
+                member = "%s_%X" % (member, slot)
+            used.add(member)
+            udm = ida_typeinf.udm_t()
+            udm.name = member
+            udm.offset = slot * 8  # in bits
+            udm.size = ptr_size * 8
+            udm.type = ida_typeinf.tinfo_t("void *")
+            udt.push_back(udm)
+            slot += ptr_size
+        tif = ida_typeinf.tinfo_t()
+        if not tif.create_udt(udt) or tif.set_named_type(None, name) != ida_typeinf.TERR_OK:
+            print("Virtuailor - Failed to create struct: " + name)
+            return None
+        return tif
+
+    def add_member_comment(tif, caller):
+        index, udm = tif.get_udm_by_offset(offset * 8)
+        if udm is None:
+            return
+        prefix = "Was called from offset: "
+        if not udm.cmt:
+            tif.set_udm_cmt(index, prefix + caller)
+        elif udm.cmt.startswith(prefix) and caller not in udm.cmt[len(prefix):].split(", "):
+            tif.set_udm_cmt(index, udm.cmt + ", " + caller)
+
+    ip = ida_dbg.get_ip_val()
+    vtable = idc.get_reg_value(register_vtable) - adjust
+    seen = globals().setdefault("_virtuailor_seen", set())
+    if (ip, vtable) in seen:
+        return
+    seen.add((ip, vtable))
+
+    # Indirect calls through ordinary function pointers aren't vtables: the table can't be on the
+    # heap or the stack, the called entry has to point to code, and so do the ones before it (or be null)
+    if idc.get_segm_start(vtable) == idc.BADADDR:
+        return
+    if not idc.get_segm_attr(vtable, idc.SEGATTR_FLAGS) & ida_segment.SFL_LOADER \
+            and idc.get_segm_attr(vtable, idc.SEGATTR_PERM) & ida_segment.SEGPERM_WRITE:
+        return
+    func = read_ptr(vtable + offset)
+    if not func or not is_executable(func):
+        return
+    for slot in range(0, offset, ptr_size):
+        entry = read_ptr(vtable + slot)
+        if entry and not is_executable(entry):
+            return
+
+    call_addr = ida_nalt.get_imagebase() + call_offset
+    name_function(func)
+    # The vtable name can hold characters that aren't valid in a type name (??_7Foo@@6B@)
+    struct_name = "".join(c if c.isalnum() or c == "_" else "_" for c in name_vtable(vtable)) + "_struct"
+    tif = ida_typeinf.tinfo_t()
+    if not tif.get_named_type(None, struct_name):
+        tif = create_vtable_struct(struct_name, vtable)
+    if tif:
+        add_member_comment(tif, hex(offset_in_segment(call_addr)))
+        idc.op_stroff(ip, operand, tif.get_tid(), adjust)
+    ida_xref.add_cref(call_addr, func, ida_xref.fl_CN | ida_xref.XREF_USER)
 
 
-def create_vtable_struct(start_address, vtable_name, p_vtable_addr, offset):
-    struct_name = vtable_name + "_struct"
-    struct_id = add_struc(-1, struct_name, 0)
-    if struct_id != idc.BADADDR:
-        add_all_functions_to_struct(start_address, struct_id, p_vtable_addr, offset)
-        idc.op_stroff(idautils.DecodeInstruction(int(idc.get_reg_value("eip"))), 1, struct_id, 0)
-    else:
-        struct_id = ida_struct.get_struc_id(struct_name)
-        # Checks if the struct exists, in this case the function offset will be added to the struct
-        if struct_id != idc.BADADDR:
-            idc.op_stroff(idautils.DecodeInstruction(int(idc.get_reg_value("eip"))), 1, struct_id, 0)
-        else:
-            print ("Failed to create struct: " +  struct_name)
-
-def do_logic(virtual_call_addr, register_vtable, offset):
-    # Checks if the assignment was beRef or byVal
-    is_brac_assign = idc.print_operand(int(idc.get_reg_value("eip")), 1).find('[')
-    # Checks if the assignment was beRef or byVal
-    call_addr = int(virtual_call_addr) + idc.get_segm_start(int(idc.get_reg_value("eip")))
-    is_brac_call = idc.print_operand(call_addr, 0).find('[')
-    is_brac = -1
-    if is_brac_assign != -1 and is_brac_call != -1:
-        is_brac = 0
-    # Get the adresses of the vtable and the virtual function from the relevant register:
-    p_vtable_addr, v_func_addr = get_vtable_and_vfunc_addr(is_brac, register_vtable, offset)
-    # Change the virtual function name (only in case the function has IDA's default name)
-    v_func_name = get_fixed_name_for_object(v_func_addr, "vfunc_")
-    idaapi.set_name(v_func_addr, v_func_name, idaapi.SN_FORCE)
-    # Change the vtable address name
-    vtable_name = get_fixed_name_for_object(p_vtable_addr, "vtable_")
-    idaapi.set_name(p_vtable_addr, vtable_name, idaapi.SN_FORCE)
-    # Add xref of the virtual call
-    idc.add_cref(int(idc.get_reg_value("eip")),v_func_addr , idc.XREF_USER)
-    # create the vtable struct
-    create_vtable_struct(int(virtual_call_addr), vtable_name, p_vtable_addr, offset)
-
-virtual_call_addr = str(<<<start_addr>>>)  # Offset from the beginning of its segment
-#print "start_addr:", virtual_call_addr
-register_vtable = "<<<register_vtable>>>"
-offset = <<<offset>>>
-if offset == "*":
-    opnd2 = idc.print_operand(virtual_call_addr, 1)
-    reg_offset = 0
-    place = opnd2.find('+')
-    if place != -1:  # if the function is not the first in the vtable
-        sep = opnd2.find('*')
-        if sep != -1: # in case the offset is stored as a duplication of a register with a number
-            reg_offset = idc.get_reg_value(opnd2[place + 1: sep])
-        register = opnd2[opnd2.find('[') + 1: place]
-        if reg_offset:
-            offset = opnd2[sep + 1: opnd2.find(']')]
-            if offset.find('h') != -1:
-                int_offset = int(offset[:offset.find('h')], 16)
-            else:
-                int_offset = int(offset)
-            offset = int_offset * reg_offset
-
-        else:
-            offset = opnd2[place + 1: opnd2.find(']')]
 try:
-    do_logic(virtual_call_addr, register_vtable, offset)
-except:
-    print ("Error! at BP address: 0x%08x", idc.get_reg_value("eip"))
-
-#idc.add_cref(0x000000013FA72ABB, 0x000000013FA71177, idc.XREF_USER | idc.fl_F)
+    virtuailor_hook(<<<call_offset>>>, "<<<register_vtable>>>", <<<adjust>>>, <<<offset>>>, <<<operand>>>)
+except Exception:
+    import traceback
+    print("Virtuailor - Error in the breakpoint of the call at image offset 0x%x" % <<<call_offset>>>)
+    traceback.print_exc()
