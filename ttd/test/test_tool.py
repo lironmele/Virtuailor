@@ -28,7 +28,7 @@ functions = sorted(symbols.items(), key=lambda item: item[1])
 # Every instruction that reads code pointers through a register: the direct calls, and the loads that CFG uses
 listing = subprocess.run(["dumpbin", "/nologo", "/disasm:nobytes", target], capture_output=True, text=True, check=True).stdout
 registers = {}
-for address, register in re.findall(r"^\s+([0-9A-F]{8,16}): (?:call|jmp|mov\s+\w+,)\s*(?:q|d)word ptr \[(\w+)(?:\+\w+)?\]",
+for address, register in re.findall(r"^\s+([0-9A-F]{8,16}): (?:call|jmp|mov\s+\w+,)\s*(?:q|d)word ptr \[([a-z]\w{1,2})(?:\+\w+)?\]",
                                     listing, re.M):
     if register not in ("rsp", "esp", "rbp", "ebp"):
         registers[int(address, 16) - base] = register
