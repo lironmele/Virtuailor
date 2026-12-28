@@ -1,4 +1,5 @@
 # Runs VirtuailorTrace.exe. Doesn't use IDA, so it can be tested without it.
+import collections
 import os
 import shutil
 import subprocess
@@ -9,7 +10,14 @@ TOOL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ttd")
 TOOL = os.path.join(TOOL_DIR, "VirtuailorTrace.exe")
 # Microsoft's replay engine. The second one is loaded by the first
 DLLS = ("TTDReplay.dll", "TTDReplayCPU.dll")
+# The name of the database's own module, in a Location
+DATABASE = "*"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+# A place in a module. The timestamp is from its PE header, and tells which build it is. When the place isn't in any
+# module, such as a table on the heap, the module is None and the offset is an address
+Location = collections.namedtuple("Location", "module timestamp offset")
 
 
 class ReplayError(Exception):
@@ -42,12 +50,17 @@ def find_replay_dlls():
                       % (" and ".join(DLLS), TOOL_DIR))
 
 
-def run(recording, module, timestamp, image_size, registers, on_progress=lambda percent: True):
+def run(recording, module, timestamp, image_size, loads, interface_ids, on_progress=lambda percent: True):
     """
-    :param registers: {offset of an instruction in the image: the register to read before it runs}
+    :param loads: {offset of an instruction in the image: (register, displacement)}, for instructions that load a
+                  function's address from [register+displacement]
+    :param interface_ids: offsets in the image of the IDs of COM interfaces
     :param on_progress: Called with the percent that was replayed. Returns False to cancel
-    :return: ({offset of the instruction: set of values, as offsets in the image},
-              {offset of the instruction: set of other modules that it had values from}), None if it was canceled
+    :return: ({offset of the instruction: set of the register's values, as offsets in the image},
+              {offset of the instruction: set of (Location of the register's value, Location of the function)},
+              {Location of a vtable: set of offsets of the interface IDs that its objects were requested by}),
+             or None if it was canceled. The second one has the calls that involve another module. The function is None
+             if it isn't in the recording
     """
     if sys.platform != "win32":
         raise ReplayError("Recordings can only be read on Windows")
@@ -61,7 +74,7 @@ def run(recording, module, timestamp, image_size, registers, on_progress=lambda 
                 shutil.copyfile(os.path.join(dll_folder, dll), os.path.join(folder, dll))
         env = dict(os.environ, PATH=folder + os.pathsep + os.environ.get("PATH", ""))
         calls, results = os.path.join(folder, "calls.txt"), os.path.join(folder, "results.txt")
-        write_calls(calls, module, timestamp, image_size, registers)
+        write_calls(calls, module, timestamp, image_size, loads, interface_ids)
         with open(os.path.join(folder, "errors.txt"), "w+", errors="replace") as errors:
             process = subprocess.Popen([TOOL, recording, calls, results], env=env, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=errors, text=True, creationflags=NO_WINDOW)
@@ -77,20 +90,29 @@ def run(recording, module, timestamp, image_size, registers, on_progress=lambda 
         return read_results(results)
 
 
-def write_calls(path, module, timestamp, image_size, registers):
+def write_calls(path, module, timestamp, image_size, loads, interface_ids):
     with open(path, "w", encoding="utf-8") as f:
         f.write("%s\t%x\t%x\n" % (module, timestamp, image_size))
-        for offset, register in sorted(registers.items()):
-            f.write("%x\t%s\n" % (offset, register))
+        for offset, (register, displacement) in sorted(loads.items()):
+            f.write("load\t%x\t%s\t%x\n" % (offset, register, displacement))
+        for offset in sorted(interface_ids):
+            f.write("iid\t%x\n" % offset)
+
+
+def read_location(module, timestamp, offset):
+    return Location(None if module == "-" else module, int(timestamp, 16), int(offset, 16))
 
 
 def read_results(path):
-    values, others = {}, {}
+    values, outside, interfaces = {}, {}, {}
     with open(path, encoding="utf-8") as f:
         for line in f:
-            kind, offset, value = line.rstrip("\n").split("\t")
+            kind, offset, *fields = line.rstrip("\n").split("\t")
             if kind == "value":
-                values.setdefault(int(offset, 16), set()).add(int(value, 16))
+                values.setdefault(int(offset, 16), set()).add(int(fields[0], 16))
+            elif kind == "outside":
+                table, function = read_location(*fields[:3]), read_location(*fields[3:])
+                outside.setdefault(int(offset, 16), set()).add((table, function if function.module else None))
             else:
-                others.setdefault(int(offset, 16), set()).add(value)
-    return values, others
+                interfaces.setdefault(read_location(*fields), set()).add(int(offset, 16))
+    return values, outside, interfaces

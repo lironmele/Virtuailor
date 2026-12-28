@@ -34,18 +34,21 @@ jobs:
       - name: Record and test
         run: |
           mkdir out
+          set FAILED=0
           for %%A in (64 32) do (
-            call :test %%A plain "" "" || exit /b 1
-            call :test %%A cfg "/guard:cf" "-module target%%A_cfg.exe" || exit /b 1
+            call :test %%A plain "" "" || set FAILED=1
+            call :test %%A cfg "/guard:cf" "-module target%%A_cfg.exe" || set FAILED=1
           )
-          exit /b 0
+          exit /b %FAILED%
           :test
           setlocal
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars%1.bat" >nul
           set NAME=target%1_%2
-          cl /nologo /O2 /GR- /MT %~3 ttd\test\target.cpp /Fe:out\%NAME%.exe /Fo:out\%NAME%.obj /link %~3 /MAP:out\%NAME%.map /OPT:NOICF || exit /b 1
-          ttd-bin\TTD.exe -accepteula -noUI %~4 -out %CD%\out\%NAME%.run out\%NAME%.exe || exit /b 1
-          python ttd\test\test_tool.py out\%NAME%.exe out\%NAME%.run out\%NAME%.map || exit /b 1
+          mkdir out\%NAME%
+          cl /nologo /O2 /GR- /MT %~3 /LD ttd\test\library.cpp /Fe:out\%NAME%\library.dll /Fo:out\%NAME%\library.obj /link %~3 /EXPORT:CreatePet /MAP:out\%NAME%\library.map /OPT:NOICF || exit /b 1
+          cl /nologo /O2 /GR- /MT %~3 ttd\test\target.cpp /Fe:out\%NAME%\%NAME%.exe /Fo:out\%NAME%\%NAME%.obj /link %~3 out\%NAME%\library.lib ole32.lib user32.lib /MAP:out\%NAME%\%NAME%.map /OPT:NOICF || exit /b 1
+          ttd-bin\TTD.exe -accepteula -noUI %~4 -out %CD%\out\%NAME%\%NAME%.run out\%NAME%\%NAME%.exe || exit /b 1
+          python ttd\test\test_tool.py out\%NAME%\%NAME%.exe out\%NAME%\%NAME%.run out\%NAME%\%NAME%.map out\%NAME%\library.map || exit /b 1
           exit /b 0
       - uses: actions/upload-artifact@v4
         if: always()

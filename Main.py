@@ -7,7 +7,7 @@ import idaapi
 
 # Reloads the modules when the script runs again. IDA 9.5 runs scripts in their own namespace, where
 # require() doesn't define the module's name, so they are also imported
-for module in ("AddBP", "BPCond", "vtableAddress", "ReplayTool", "TraceImport", "GUI"):
+for module in ("AddBP", "BPCond", "vtableAddress", "ReplayTool", "ComInterfaces", "OtherModules", "TraceImport", "GUI"):
     idaapi.require(module)
 import AddBP
 import GUI
